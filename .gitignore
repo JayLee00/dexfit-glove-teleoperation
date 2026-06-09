@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ROS 2 / colcon build artifacts
+build/
+install/
+log/
+
+# Recorded data
+*.hdf5
+logs/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

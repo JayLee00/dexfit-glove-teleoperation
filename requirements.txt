@@ -1,0 +1,8 @@
+# Python dependencies for the glove publisher and HDF5 recorder.
+#
+# ROS 2 (rclpy, std_msgs) is NOT installed via pip — install it from the
+# ROS 2 distribution (e.g. Humble/Jazzy). See README.md.
+
+pyserial>=3.5      # TUMI_Glove_Publisher.py : serial port read
+h5py>=3.0          # HDF5_data_recorder.py   : HDF5 write
+numpy>=1.20,<2     # both
