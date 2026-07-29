@@ -1,168 +1,84 @@
-# DexFit Glove Teleoperation
+# DexFIT — Dexterous Force-Interactive Teleoperation & Learning
 
-KISTAR 16-DOF 텍타일 엔코더 글러브로 16-DOF 로봇 핸드(+ Franka 듀얼암)를 **텔레오퍼레이션**하고, 그 데이터를 **robomimic 호환 HDF5**로 녹화하는 ROS 2 노드 모음입니다.
+KISTAR 16-DOF 로봇 핸드 + Franka 듀얼암 시스템에서 **글러브 텔레오퍼레이션 → 데모 데이터 수집(HDF5) → 모방학습(BC / Diffusion Policy) → 정책 실행**까지의 전체 파이프라인 코드와 논문 실험 데이터를 정리한 저장소입니다.
 
 ```
-글러브(시리얼) ──▶ TUMI_Glove_Publisher.py ──▶ /hand/target/right ──▶ 로봇 핸드
-                                              │
-   로봇/글러브/전구 토픽 ──▶ HDF5_data_recorder.py ──▶ YYYY_MM_DD_HH_MM.hdf5
+[TUMI 글러브] ──serial──▶ TUMI_Glove_Publisher ──ROS2──▶ [RT 컨트롤러(SHM/EtherCAT)] ──▶ KISTAR Hand / Franka
+                                                   │
+                              HDF5_data_recorder ──▶ data/hdf5_recordings/*.hdf5 (80 files)
+                                                   │
+                        BC / Diffusion Policy 학습 ──▶ bc_model/, Behavior_Cloning/, Diffusion_Policy/
+                                                   │
+                              bc_run / RUN_diffusion ──▶ 로봇 실행
 ```
 
----
+## 폴더 구조
 
-## 구성 파일
-
-| 파일 | 설명 |
+| 폴더 | 내용 |
 |------|------|
-| `TUMI_Glove_Publisher.py` | 글러브 시리얼(16 joint + 21 tactile) → 16-DOF 핸드 target 발행 노드. 5가지 매핑 모드 지원. |
-| `HDF5_data_recorder.py` | 로봇 핸드 / 글러브 / Franka / 전구 회전각 토픽을 구독해 에피소드 단위 HDF5로 녹화. |
-| `firmware/Glove_firmware.cpp` | 글러브 펌웨어(Arduino). MCP3208 16채널 엔코더 + BMP384 21채널 촉각을 한 줄로 시리얼 출력. |
-| `kistar_hand_ros2/` | 두 스크립트가 의존하는 ROS 2 메시지 패키지(`HandState`, `HandTarget`, `FrankaArmState`, `FrankaArmTarget`). |
+| `controller/` | Franka + KISTAR Hand 실시간 컨트롤러 C++ 패키지 (SHM, EtherCAT/SOEM, `shm_ros2_bridge`). `soem/`·`oshw/`·`osal/` 은 vendored SOEM. **libfranka 는 별도 설치 필요** |
+| `kistar_hand_ros2/` | ROS 2 커스텀 메시지 패키지 (`HandState`, `HandTarget`, `FrankaArmState`, `FrankaArmTarget`) |
+| `firmware/` | TUMI 글러브 펌웨어 (Arduino, 16ch 엔코더 + 21ch 촉각) |
+| `scripts/` | 텔레옵 퍼블리셔, HDF5 레코더, AprilTag/전구 회전 트래커, SHM 모니터, 촉각 히트맵, 환경 설치 스크립트 등 낱개 도구 |
+| `Behavior_Cloning/` | BC 학습·실행 스크립트 + 학습된 모델 5종 (`BC_RUN.md` 참고) |
+| `Diffusion_Policy/` | Diffusion Policy 학습·실행 스크립트 + 학습된 모델 10종 |
+| `bc_model/` | 대표 BC 체크포인트 (`bc_best.pt` + 정규화 npz) |
+| `data/hdf5_recordings/` | **논문 실험 데모 데이터** 80개 HDF5 (robomimic 호환, ~165 MB) |
+| `data/HDF5_sample/` | 초기 데이터 수집 샘플 + 수집 스크립트 |
+| `docs/` | 실행 가이드 문서 (아래 표) |
 
----
+## 빠른 시작
 
-## 필요 조건 (Dependencies)
-
-레포를 받아서 실제로 돌리려면 아래가 필요합니다.
-
-### 1. ROS 2 (필수)
-- ROS 2 배포판 (Humble / Jazzy 등). `rclpy`, `std_msgs` 포함.
-- `colcon`, `ament_cmake`, `rosidl_default_generators` (메시지 빌드용).
-
+### 1) 메시지 패키지 빌드
 ```bash
-# 예: Humble
-sudo apt install ros-humble-desktop python3-colcon-common-extensions
-```
-
-### 2. Python 패키지
-```bash
-pip3 install -r requirements.txt
-# pyserial, h5py, numpy  (rclpy/std_msgs 는 ROS 2 에서 제공)
-```
-
-### 3. 커스텀 메시지 패키지 빌드 (필수)
-두 스크립트 모두 `from kistar_hand_ros2.msg import HandTarget, HandState, FrankaArmState` 를 import 합니다. 따라서 `kistar_hand_ros2` 패키지를 **반드시 빌드 후 source** 해야 합니다.
-
-```bash
-# 워크스페이스 만들기
-mkdir -p ~/dexfit_ws/src
-cp -r kistar_hand_ros2 ~/dexfit_ws/src/
-
-cd ~/dexfit_ws
-source /opt/ros/humble/setup.bash
-colcon build --packages-select kistar_hand_ros2
-source install/setup.bash
-```
-
-> 이미 KISTAR 워크스페이스(`Franka_Dual_Arm_PtoP`)가 빌드되어 있다면 그 `install/setup.bash` 만 source 하면 됩니다.
-
-### 4. 하드웨어
-- 글러브: 펌웨어(`firmware/Glove_firmware.cpp`) 업로드 후 USB 연결.
-- 시리얼 권한:
-  ```bash
-  sudo usermod -a -G dialout $USER   # 재로그인 후 적용 (영구)
-  # 또는 임시: sudo chmod 666 /dev/ttyUSB0
-  ```
-- 로봇 핸드에 target 을 전달하려면 `/hand/target/right` 를 구독하는 브릿지(shm bridge 등)가 별도로 떠 있어야 합니다. (이 레포 범위 밖)
-
----
-
-## 1. 글러브 퍼블리셔 — `TUMI_Glove_Publisher.py`
-
-글러브 시리얼 한 줄(`j0,...,j15,p0.00,...,p20.00`, 총 37개 값)을 파싱해 16-DOF 핸드 target 을 발행합니다.
-
-**발행 토픽**
-- `/hand/target/right` (`kistar_hand_ros2/HandTarget`) — 핸드 목표 관절값
-- `/glove/encoder` (`std_msgs/Int16MultiArray`) — 글러브 생 엔코더 16개
-- `/glove/tactile` (`std_msgs/Float32MultiArray`) — 글러브 촉각 21개
-
-**매핑 모드** (코드 상단 `MODE` 또는 ROS 파라미터로 변경)
-
-| 모드 | 설명 |
-|------|------|
-| 1 | 1:1 각도 매칭 |
-| 2 | 스케일 적용 (`scale`, 기본 1.1 → 더 꽉 잡기) |
-| 3 | 엔코더 + 촉각 gain (`target = encoder + 1000*gain*(tactile/1e6)`) |
-| 4 | 모드 2 + 3 (스케일 + 촉각 gain) |
-| 5 | **(기본값)** 조인트별 기준 스케일. 0기준 관절은 `value*scale`, 2024기준 관절은 `value+(value-2024)*scale` |
-
-**실행**
-```bash
-source ~/dexfit_ws/install/setup.bash
-python3 TUMI_Glove_Publisher.py
-
-# 파라미터 지정 실행
-python3 TUMI_Glove_Publisher.py --ros-args \
-    -p port:=/dev/ttyUSB0 -p baudrate:=115200 -p mode:=5 -p scale:=1.1
-```
-- 기본: `port=/dev/ttyUSB0`, `baudrate=115200`, `mode=5`, `scale=1.1`.
-- `publish_tactile:=false` 로 촉각 토픽 발행을 끌 수 있습니다.
-
----
-
-## 2. HDF5 데이터 레코더 — `HDF5_data_recorder.py`
-
-ROS 2 토픽을 구독해 에피소드(데모) 단위로 HDF5(robomimic 호환)에 저장합니다.
-
-**구독 토픽**
-- `hand/state/right` (`HandState`), `hand/target/right` (`HandTarget`)
-- `/glove/encoder` (`Int16MultiArray`), `/glove/tactile` (`Float32MultiArray`)
-- `franka/arm_state/right` (`FrankaArmState`)
-- `/bulb/angle`, `/bulb/human_angle` (`Float64`) — 전구 돌리기 태스크용
-
-**저장 데이터셋** (`demo_*` 그룹별)
-
-| 키 | shape | dtype | 내용 |
-|----|-------|-------|------|
-| `Real_hand_joint_pos` | (N,16) | int16 | 핸드 관절 현재 위치 |
-| `Real_hand_current` | (N,16) | int16 | 모터 전류 |
-| `Real_hand_kinesthetic` | (N,12) | int16 | 역감 센서 (4×3) |
-| `Real_hand_tactile` | (N,60) | int16 | 촉각 센서 (4×15) |
-| `Real_hand_target` | (N,16) | int16 | 핸드 target 명령 |
-| `Real_glove_encoder` | (N,16) | int16 | 글러브 생 엔코더 |
-| `Real_glove_tactile` | (N,21) | float32 | 글러브 촉각 |
-| `Real_franka_joint_pos` | (N,7) | float64 | Franka 관절 위치 |
-| `Real_bulb_angle` | (N,) | float64 | 로봇 전구 누적 회전각 (deg) |
-| `Real_human_bulb_angle` | (N,) | float64 | 사람 전구 누적 회전각 (deg) |
-| `Real_timestamps` | (N,) | float64 | 상대 시간(초) |
-| `Real_absolute_timestamps` | (N,) | float64 | 절대 시간(Unix 초) |
-
-**실행 & 키보드 조작**
-```bash
-source ~/dexfit_ws/install/setup.bash
-python3 HDF5_data_recorder.py --ros-args -p record_hz:=100 -p output_dir:=./logs/hdf5_recordings
-```
-| 키 | 동작 |
-|----|------|
-| `Enter` | 녹화 시작 ↔ 저장 (토글) |
-| `d` | 현재 에피소드 버림 |
-| `q` | 저장 후 종료 |
-
-- 파라미터: `record_hz`(기본 100), `max_demos`(기본 10, 차면 파일 자동 분할), `output_dir`, `hand_side`.
-- 파일명: `YYYY_MM_DD_HH_MM.hdf5`.
-- `ROS_DOMAIN_ID` 미설정 시 자동으로 `9` 로 설정합니다 (전구 트래커와 도메인 일치 필요).
-
----
-
-## 빠른 시작 요약
-
-```bash
-# 1) 메시지 패키지 빌드
 mkdir -p ~/dexfit_ws/src && cp -r kistar_hand_ros2 ~/dexfit_ws/src/
 cd ~/dexfit_ws && source /opt/ros/humble/setup.bash
 colcon build --packages-select kistar_hand_ros2 && source install/setup.bash
-
-# 2) Python 의존성
-pip3 install -r /path/to/repo/requirements.txt
-
-# 3) 글러브 퍼블리셔 (터미널 A)
-python3 TUMI_Glove_Publisher.py
-
-# 4) 데이터 녹화 (터미널 B) — Enter 로 시작/저장
-python3 HDF5_data_recorder.py
+pip3 install -r requirements.txt        # pyserial, h5py, numpy
 ```
 
----
+### 2) 글러브 텔레옵 + 데이터 수집
+```bash
+python3 scripts/TUMI_Glove_Publisher.py     # 터미널 A — 글러브 → /hand/target/right
+python3 scripts/HDF5_data_recorder.py       # 터미널 B — Enter 시작/저장, d 버림, q 종료
+```
+상세 사용법·매핑 모드·HDF5 스키마: **[docs/GLOVE_TELEOP.md](docs/GLOVE_TELEOP.md)**
+
+### 3) 학습
+```bash
+pip3 install -r requirements_bc.txt
+python3 Behavior_Cloning/bc_train.py            # BC
+python3 Diffusion_Policy/TRAIN_diffusion_bulb_angle.py   # Diffusion Policy
+```
+학습 데이터 지정과 절차: **[docs/TRAIN_INSTRUCTIONS.md](docs/TRAIN_INSTRUCTIONS.md)**
+
+### 4) 정책 실행 (로봇 PC)
+```bash
+python3 Behavior_Cloning/bc_run_2.py            # BC 실행 — Behavior_Cloning/BC_RUN_2.md 참고
+python3 Diffusion_Policy/RUN_diffusion_bulb_angle.py
+```
+
+### RT 컨트롤러 (로봇 PC, 실기 구동 시)
+`controller/` 를 libfranka 설치 후 CMake 빌드. 시스템 구성·네트워크 인터페이스·실행 순서는 **[docs/SYSTEM_GUIDE.md](docs/SYSTEM_GUIDE.md)** 참조.
+
+## 문서
+
+| 문서 | 내용 |
+|------|------|
+| [docs/SYSTEM_GUIDE.md](docs/SYSTEM_GUIDE.md) | 전체 시스템 구조, 네트워크, 실행 순서 |
+| [docs/GLOVE_TELEOP.md](docs/GLOVE_TELEOP.md) | 글러브 텔레옵 + HDF5 레코더 상세 (구 루트 README) |
+| [docs/TRAIN_INSTRUCTIONS.md](docs/TRAIN_INSTRUCTIONS.md) | Diffusion Policy 학습 지시서 |
+| [docs/SHM_DATA_STRUCTURE.md](docs/SHM_DATA_STRUCTURE.md) | 공유메모리 데이터 구조 |
+| [docs/ROS2_PACKAGE.md](docs/ROS2_PACKAGE.md) | ROS 2 패키지 구성 |
+| [docs/ISAAC_PC_USAGE.md](docs/ISAAC_PC_USAGE.md) | Isaac PC 연동 |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 문제 해결 |
+| [docs/TUMI_Glove_README.md](docs/TUMI_Glove_README.md) | 글러브 하드웨어 |
+| [Behavior_Cloning/BC_RUN.md](Behavior_Cloning/BC_RUN.md) | BC 실행 PC 세팅 |
+
+## 참고
+
+- 이 저장소는 원본 작업 트리(`KISTAR_Hand_RTOS-master/Franka_Dual_Arm_PtoP/R_Franka_KISTAR_Hand`)에서 공유에 필요한 파일을 발췌·정리한 스냅샷입니다. `build/`, `install/`, `libfranka/`(외부 의존성), colcon 로그는 제외했습니다.
+- 스크립트 내 상대 경로(`bc_model/`, `logs/hdf5_recordings` 등)는 원본 평면 배치를 기준으로 하므로, 실행 위치에 따라 경로 인자를 조정해야 할 수 있습니다.
 
 ## 라이선스
 Apache-2.0

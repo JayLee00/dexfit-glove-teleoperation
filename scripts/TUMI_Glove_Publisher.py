@@ -26,7 +26,7 @@ NUM_TACTILE = 21
 MODE = 5
 
 # SCALE: 모드 2,4에서 사용 (1.0=1:1, 1.1=더 꽉 잡기)
-SCALE = 1.1
+SCALE = 1.05
 # 손가락별 gain (코드에서 직접 수정)
 
 # Thumb (텍타일 0-6)

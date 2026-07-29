@@ -9,9 +9,9 @@ venv/
 build/
 install/
 log/
+compile_commands.json
 
-# Recorded data
-*.hdf5
+# 새 녹화 출력 (아카이브 데이터는 data/ 에 추적됨)
 logs/
 
 # Editor / OS
